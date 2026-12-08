@@ -10,4 +10,12 @@ next-env.d.ts
 !.env.example
 .data
 .netlify
+.wrangler
+.open-next
+freebuff-sites-build
+freebuff.wrangler.jsonc
+freebuff.open-next.config.ts
 artifacts
+/freebuff-sites-build/
+/.open-next/
+/.wrangler/

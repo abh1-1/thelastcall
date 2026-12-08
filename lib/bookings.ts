@@ -38,8 +38,23 @@ export type Booking = {
   tickets: TicketCode[];
   paymentStatus?: "unpaid" | "claimed" | "paid";
   paymentClaimedAt?: string;
+  /** When the organizer confirmed the transfer. */
+  paidAt?: string;
+  /** When the organizer cancelled the order. */
+  cancelledAt?: string;
   /** UPI reference / screenshot note once the organizer verifies the transfer. */
   paymentRef?: string;
+};
+
+export type BookingAction = "paid" | "unpaid" | "cancel" | "restore";
+
+export type BookingStats = {
+  orders: number;
+  passes: number;
+  collected: number;
+  pending: number;
+  toVerify: number;
+  cancelled: number;
 };
 
 /** Storage key. Locally this maps to `.data/bookings.json`. */
@@ -145,6 +160,70 @@ export async function findBookings(query: string): Promise<Booking[]> {
   if (!q) return [];
   const all = await readAll();
   return all.filter((b) => b.id.toLowerCase() === q || b.email === q);
+}
+
+/** Every booking, newest first — used by the organizer dashboard. */
+export async function listBookings(): Promise<Booking[]> {
+  const all = await readAll();
+  return [...all].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/**
+ * Organizer actions from /admin: confirm a UPI transfer, undo that, cancel an
+ * order or put a cancelled order back. Returns null when the order is unknown.
+ */
+export async function updateBookingStatus(
+  id: string,
+  action: BookingAction,
+  paymentRef?: string,
+): Promise<Booking | null> {
+  const all = await readAll();
+  const wanted = id.trim().toUpperCase();
+  const index = all.findIndex((b) => b.id.toUpperCase() === wanted);
+  if (index === -1) return null;
+
+  const current = all[index];
+  const now = new Date().toISOString();
+  let next: Booking;
+
+  switch (action) {
+    case "paid":
+      next = {
+        ...current,
+        paymentStatus: "paid",
+        paidAt: now,
+        paymentRef: paymentRef?.trim() || current.paymentRef,
+      };
+      break;
+    case "unpaid":
+      next = { ...current, paymentStatus: "unpaid", paidAt: undefined, paymentRef: undefined };
+      break;
+    case "cancel":
+      next = { ...current, status: "cancelled", cancelledAt: now };
+      break;
+    case "restore":
+      next = { ...current, status: "confirmed", cancelledAt: undefined };
+      break;
+  }
+
+  all[index] = next;
+  await writeAll(all);
+  return next;
+}
+
+export function bookingStats(bookings: Booking[]): BookingStats {
+  const live = bookings.filter((b) => b.status === "confirmed");
+  const paid = live.filter((b) => b.paymentStatus === "paid");
+  return {
+    orders: live.length,
+    passes: live.reduce((n, b) => n + b.quantity, 0),
+    collected: paid.reduce((n, b) => n + b.amount, 0),
+    pending: live
+      .filter((b) => (b.paymentStatus ?? "unpaid") !== "paid")
+      .reduce((n, b) => n + b.amount, 0),
+    toVerify: live.filter((b) => b.paymentStatus === "claimed").length,
+    cancelled: bookings.length - live.length,
+  };
 }
 
 export async function tierAvailability(): Promise<Record<string, number>> {

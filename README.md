@@ -21,9 +21,12 @@ needed.
 **Netlify** — import the repo; `netlify.toml` sets the build command, Node 20 and the
 `@netlify/plugin-nextjs` runtime.
 
-**Storage is the one thing to configure.** Serverless hosts have a read-only filesystem, so
-bookings cannot live in `.data/`. Create a free Upstash Redis database and add these environment
-variables in the host's dashboard (both hosts, same names):
+**Freebuff Sites** — use the Sites tools; on Workers the app picks up the platform D1 database
+(`DB` binding) automatically, so there are no storage secrets to add.
+
+**Other serverless hosts** have a read-only filesystem, so bookings cannot live in `.data/`.
+Create a free Upstash Redis database and add these environment variables in the host's dashboard
+(both hosts, same names):
 
 ```
 UPSTASH_REDIS_REST_URL=https://…upstash.io
@@ -33,6 +36,25 @@ UPSTASH_REDIS_REST_TOKEN=…
 `.env.example` lists them. Locally, leave both unset and bookings are written to
 `.data/bookings.json`. If they are missing on Vercel/Netlify the app fails booking creation
 loudly instead of silently losing orders.
+
+## Organizer dashboard (`/admin`)
+
+The team confirms bookings at `/admin`. Sign in with the shared password in the
+`ADMIN_PASSWORD` environment variable (locally: `ADMIN_PASSWORD=…` in `.env.local`; on Freebuff
+Sites: Sites → Secrets; on Vercel/Netlify: the project's environment variables). Until that
+variable is set the dashboard shows setup instructions and stays locked.
+
+The dashboard lists every order — guest name, phone, email, tier, quantity, amount, pass codes,
+who has claimed a screenshot and who has actually paid — with filters (Awaiting UPI / To verify /
+Paid / Cancelled), search by order ID, name, phone or email, and totals for collected, pending and
+passes sold. Per order it can **Confirm payment** (with an optional UPI reference), undo that,
+**Cancel** it or restore it, and message the guest on WhatsApp. **Export CSV** downloads the same
+list for the door.
+
+The session is an HttpOnly cookie signed with the password (12 hours); rotating
+`ADMIN_PASSWORD` signs everyone out. Organizer actions go through
+`PATCH /api/admin/bookings/:id` (`paid`, `unpaid`, `cancel`, `restore`) and are refused without
+that cookie. The list is available to scripts at `GET /api/admin/bookings`.
 
 ## Where things live
 
@@ -48,6 +70,8 @@ loudly instead of silently losing orders.
 | UPI payment panel (QR, app links, WhatsApp hand-off) | `components/PayPanel.tsx` |
 | Order confirmation | `app/booking/[id]/page.tsx` |
 | "Find my booking" | `app/bookings/page.tsx` |
+| Organizer dashboard | `app/admin/page.tsx`, `app/admin/AdminDashboard.tsx`, `lib/admin.ts` |
+| Organizer APIs (login, list, update, CSV) | `app/api/admin/**` |
 | Brand marks (WhatsApp, GPay, PhonePe, Paytm) | `components/BrandIcons.tsx` |
 
 ## How payment works
@@ -69,12 +93,8 @@ bundle). To change it, edit `event.payments` in `lib/event.ts`.
 Order payment states: `unpaid` → `claimed` (guest says the screenshot is sent — set by the "I've
 sent the screenshot" button) → `paid` (set by the organizer after checking the transfer).
 
-To mark an order paid, set `"paymentStatus": "paid"` on it in `.data/bookings.json`:
-
-```js
-// .data/bookings.json
-{ "id": "TLC-8K3F2A", "paymentStatus": "paid", "paymentRef": "UPI ref 123456789012", ... }
-```
+To mark an order paid, use **Confirm payment** in `/admin` (it records the time and an optional UPI
+reference). Editing `.data/bookings.json` by hand still works for local development.
 
 ## WhatsApp
 
@@ -95,11 +115,12 @@ confirmation page all read from it.
 - **Payments are verified by hand.** UPI intents and the QR are real, but there is no bank/gateway
   webhook, so someone has to check the screenshot and mark the order `paid`. Add a PSP
   (Razorpay/Cashfree) webhook for automatic confirmation if volume grows.
-- **Storage is a single JSON document.** `lib/store.ts` uses Upstash Redis over REST on Vercel and
-  Netlify, and a local file in development. That is enough for one NYE event; a busy sale with
-  simultaneous checkouts should move to a database with per-order rows and atomic inventory.
+- **Storage is a single JSON document.** `lib/store.ts` uses Cloudflare D1 on Workers/Sites,
+  Upstash Redis over REST on Vercel and Netlify, and a local file in development. That is enough
+  for one NYE event; a busy sale with simultaneous checkouts should move to a database with
+  per-order rows and atomic inventory.
 - **No QR entry tickets yet.** The booking already stores one unique ticket code per pass, so the
   check-in phase only needs a QR renderer plus an organizer scan page — no schema change.
-- **No organizer dashboard.** Orders can be read from `bookings.json`; a verification view would be
-  the next thing to build.
+- **No automatic payment verification.** `/admin` is manual: someone still reads the screenshot
+  and confirms the order. No bank/PSP webhook is wired.
 - No email delivery is wired; the confirmation page is the source of truth.
